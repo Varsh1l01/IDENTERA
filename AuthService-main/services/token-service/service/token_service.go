@@ -9,6 +9,7 @@ import (
 	"encoding/pem"
 	"errors"
 	"fmt"
+	"log"
 	"time"
 
 	"github.com/Varsh1l01/IDENTERA/services/token-service/repository"
@@ -118,6 +119,13 @@ func (s *TokenService) RefreshTokens(ctx context.Context, refreshToken, appID st
 	refreshHash := repository.HashToken(refreshToken)
 	session, err := s.sessionRepo.FindByRefreshTokenHash(ctx, refreshHash)
 	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			// Not a current token. If it is a rotated-out token, someone is replaying
+			// it: revoke the whole session so neither copy can be used again.
+			if revoked, rerr := s.sessionRepo.RevokeIfReused(ctx, refreshHash, appID); rerr == nil && revoked {
+				log.Printf("refresh token reuse detected for app %s: session revoked", appID)
+			}
+		}
 		return "", nil, 0, nil, ErrInvalidRefreshToken
 	}
 	if session.AppID != appID {
@@ -184,6 +192,10 @@ func (s *TokenService) RefreshTokens(ctx context.Context, refreshToken, appID st
 		newRefreshExp = &exp
 
 		if err := s.sessionRepo.UpdateRefreshToken(ctx, session.ID, refreshHash, newHash, newExpTime); err != nil {
+			if errors.Is(err, pgx.ErrNoRows) {
+				// A concurrent request already rotated this token.
+				return "", nil, 0, nil, ErrInvalidRefreshToken
+			}
 			return "", nil, 0, nil, fmt.Errorf("failed to rotate refresh token: %w", err)
 		}
 	}

@@ -1,0 +1,11 @@
+# Only the Go module (go.mod, go.sum, proto/, services/) is needed to build the
+# service images. Excluding the rest keeps the build context small and fast.
+frontend/
+sdk/
+demo/
+loadtest/
+**/node_modules/
+**/.next/
+.git/
+.env
+*.md

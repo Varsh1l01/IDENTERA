@@ -4,9 +4,11 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/hex"
+	"errors"
 	"time"
 
 	"github.com/Varsh1l01/IDENTERA/services/user-service/repository"
+	"github.com/jackc/pgx/v5"
 )
 
 type SessionService struct {
@@ -50,6 +52,9 @@ func (s *SessionService) CreateSession(ctx context.Context, userID, appID, userA
 func (s *SessionService) GetSession(ctx context.Context, refreshTokenHash string) (*repository.Session, bool, bool, error) {
 	session, err := s.sessionRepo.FindByRefreshTokenHash(ctx, refreshTokenHash)
 	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil, false, false, nil // unknown or revoked: not found, not an error
+		}
 		return nil, false, false, err
 	}
 

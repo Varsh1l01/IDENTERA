@@ -8,6 +8,7 @@ import (
 
 	pb "github.com/Varsh1l01/IDENTERA/proto/developer"
 	pbUser "github.com/Varsh1l01/IDENTERA/proto/user"
+	"github.com/Varsh1l01/IDENTERA/services/api-gateway/middleware"
 	"github.com/gin-gonic/gin"
 	"google.golang.org/grpc/metadata"
 	"google.golang.org/protobuf/types/known/timestamppb"
@@ -16,12 +17,14 @@ import (
 type DeveloperRoutes struct {
 	client     pb.DeveloperServiceClient
 	userClient pbUser.UserServiceClient
+	jwksCache  *middleware.JWKSCache
 }
 
-func NewDeveloperRoutes(client pb.DeveloperServiceClient, userClient pbUser.UserServiceClient) *DeveloperRoutes {
+func NewDeveloperRoutes(client pb.DeveloperServiceClient, userClient pbUser.UserServiceClient, jwksCache *middleware.JWKSCache) *DeveloperRoutes {
 	return &DeveloperRoutes{
 		client:     client,
 		userClient: userClient,
+		jwksCache:  jwksCache,
 	}
 }
 
@@ -344,6 +347,11 @@ func (dr *DeveloperRoutes) RotateSigningKeys(c *gin.Context) {
 	if err != nil {
 		writeGRPCError(c, err)
 		return
+	}
+
+	// Publish the new key immediately: drop the cached JWKS for this app.
+	if resp.NewKey != nil {
+		dr.jwksCache.Invalidate(c.Request.Context(), resp.NewKey.AppId)
 	}
 
 	result := gin.H{"new_key": formatSigningKey(resp.NewKey)}

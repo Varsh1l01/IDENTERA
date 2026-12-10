@@ -5,9 +5,11 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/redis/go-redis/v9"
 )
@@ -44,33 +46,12 @@ func HashToken(token string) string {
 	return hex.EncodeToString(h[:])
 }
 
+// FindByRefreshTokenHash returns the active (not revoked) session for a refresh
+// token hash. PostgreSQL is the source of truth: reading Redis first never saved
+// the database query, so the lookup goes straight to the indexed column.
 func (r *SessionRepository) FindByRefreshTokenHash(ctx context.Context, hash string) (*Session, error) {
-	redisKey := fmt.Sprintf("session:%s", hash)
-
-	// Try Redis first (fast path)
-	cached, err := r.redis.Get(ctx, redisKey).Result()
-	if err == nil {
-		var sc sessionCache
-		if json.Unmarshal([]byte(cached), &sc) == nil {
-			// Found in cache — fetch full session from Postgres
-			session := &Session{}
-			err := r.db.QueryRow(ctx, `
-				SELECT id, user_id, app_id, refresh_token_hash, user_agent, ip_address, created_at, expires_at, revoked_at
-				FROM sessions WHERE refresh_token_hash = $1 AND revoked_at IS NULL
-			`, hash).Scan(
-				&session.ID, &session.UserID, &session.AppID, &session.RefreshTokenHash,
-				&session.UserAgent, &session.IPAddress, &session.CreatedAt, &session.ExpiresAt, &session.RevokedAt,
-			)
-			if err != nil {
-				return nil, err
-			}
-			return session, nil
-		}
-	}
-
-	// Fallback to Postgres
 	session := &Session{}
-	err = r.db.QueryRow(ctx, `
+	err := r.db.QueryRow(ctx, `
 		SELECT id, user_id, app_id, refresh_token_hash, user_agent, ip_address, created_at, expires_at, revoked_at
 		FROM sessions WHERE refresh_token_hash = $1 AND revoked_at IS NULL
 	`, hash).Scan(
@@ -80,19 +61,28 @@ func (r *SessionRepository) FindByRefreshTokenHash(ctx context.Context, hash str
 	if err != nil {
 		return nil, err
 	}
-
-	// Re-cache in Redis
-	cacheData, _ := json.Marshal(sessionCache{
-		UserID:    session.UserID,
-		AppID:     session.AppID,
-		ExpiresAt: session.ExpiresAt.Unix(),
-	})
-	ttl := time.Until(session.ExpiresAt)
-	if ttl > 0 {
-		r.redis.Set(ctx, redisKey, cacheData, ttl)
-	}
-
 	return session, nil
+}
+
+// RevokeIfReused revokes the active session whose previous (rotated-out) refresh
+// token hash matches. Presenting a rotated-out token means it was copied, so the
+// whole session is terminated (refresh-token reuse detection). Returns true when
+// a session was revoked.
+func (r *SessionRepository) RevokeIfReused(ctx context.Context, hash, appID string) (bool, error) {
+	var currentHash string
+	err := r.db.QueryRow(ctx, `
+		UPDATE sessions SET revoked_at = NOW()
+		WHERE previous_refresh_token_hash = $1 AND app_id = $2 AND revoked_at IS NULL
+		RETURNING refresh_token_hash
+	`, hash, appID).Scan(&currentHash)
+	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return false, nil
+		}
+		return false, err
+	}
+	r.redis.Del(ctx, "session:"+currentHash)
+	return true, nil
 }
 
 func (r *SessionRepository) Revoke(ctx context.Context, sessionID string) error {
@@ -114,7 +104,7 @@ func (r *SessionRepository) UpdateRefreshToken(ctx context.Context, sessionID, o
 	var userID, appID string
 	err := r.db.QueryRow(ctx, `
 		UPDATE sessions
-		SET refresh_token_hash = $3, expires_at = $4
+		SET refresh_token_hash = $3, expires_at = $4, previous_refresh_token_hash = $2
 		WHERE id = $1 AND refresh_token_hash = $2 AND revoked_at IS NULL
 		RETURNING user_id, app_id
 	`, sessionID, oldHash, newHash, newExpiresAt).Scan(&userID, &appID)

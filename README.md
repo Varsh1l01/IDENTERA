@@ -5,12 +5,13 @@ IDENTERA is a self-hostable authentication platform. Developers register apps, p
 ## Features
 
 - **Developer portal**: register, create apps, manage redirect URIs, rotate API secrets and signing keys, and view app users
-- **Hosted login UI**: sign in, registration, password reset and email verification, using PKCE
-- **OAuth providers**: Google and GitHub, using credentials each developer brings for their own app
+- **Hosted login UI**: sign in, registration, password reset and email verification
+- **OAuth providers**: Google and GitHub (authorization code flow with PKCE S256 and `state`), using credentials each developer brings for their own app
 - **Email auth**: register and log in with a password, verify email, and reset a password (emails sent through [Resend](https://resend.com))
-- **Tokens**: access/refresh token pairs, refresh rotation, revocation, and a per-app JWKS endpoint
+- **Tokens**: RS256 access tokens, refresh tokens with rotation and reuse detection, revocation, and a cached per-app JWKS endpoint with zero-downtime key rotation
 - **SDKs**: `identera-react` for the frontend and `identera-node` (Express middleware) for the backend
-- **Rate limiting** on auth endpoints (Redis-backed)
+- **Rate limiting** on auth endpoints (Redis-backed, per app + IP, fails closed) plus per-account login lockout
+- **Tests**: Go unit tests (`make test`) and a k6 load test (`loadtest/`)
 
 ## Architecture
 
@@ -60,7 +61,16 @@ Go 1.25 · Gin · gRPC/Protobuf · PostgreSQL 16 · Redis 7 · Next.js · TypeSc
 cp .env.example .env
 ```
 
-Set at least `JWT_SECRET` and `ENCRYPTION_KEY` (32 bytes). Set `RESEND_API_KEY` and `EMAIL_FROM` to send real emails.
+Set at least `JWT_SECRET` and `ENCRYPTION_KEY` (32 bytes). Set `RESEND_API_KEY` and `EMAIL_FROM` to send real emails;
+without them, verification and reset links are printed to the `user-service` log.
+
+Optional settings:
+
+| Variable | Default | Meaning |
+|---|---|---|
+| `AUTH_RL_REGISTER_PER_15M` / `AUTH_RL_FORGOT_PER_15M` / `AUTH_RL_LOGIN_PER_15M` | 20 / 5 / 50 | Requests per 15 min per app + client IP |
+| `CORS_ALLOWED_ORIGINS` | `*` | Comma-separated allowed origins |
+| `REDIS_HOST_PORT` | 6379 | Host port for Redis (change it if 6379 is taken) |
 
 ### 2. Run the backend with Docker
 
@@ -88,6 +98,15 @@ cd frontend/dashboard && npm install && npm run dev   # http://localhost:3000
 cd frontend/login-ui  && npm install && npm run dev   # http://localhost:3001
 ```
 
+## Testing
+
+```bash
+make test   # Go unit tests: crypto, PKCE, password policy, JWT/alg pinning, CORS, error mapping, rate limiter
+```
+
+Load testing with k6 is described in [`AuthService-main/loadtest/README.md`](AuthService-main/loadtest/README.md);
+measured results and the test environment are in [`RESULTS.md`](AuthService-main/loadtest/RESULTS.md).
+
 ## Makefile Targets
 
 | Target | Description |
@@ -97,6 +116,8 @@ cd frontend/login-ui  && npm install && npm run dev   # http://localhost:3001
 | `make proto` | Regenerate Go code from `.proto` files |
 | `make migrate-up` / `migrate-down` / `migrate-create` | Manage database migrations |
 | `make tidy` | `go mod tidy` |
+| `make test` | Run the Go unit tests |
+| `make loadtest` | Run the k6 load test (see [`loadtest/README.md`](AuthService-main/loadtest/README.md)) |
 
 ## API Overview
 

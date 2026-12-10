@@ -105,9 +105,26 @@ func ApiKeyMiddleware(devClient pbDev.DeveloperServiceClient, appResolver *AppRe
 	}
 }
 
-func CORSMiddleware() gin.HandlerFunc {
+// CORSMiddleware sets CORS headers. With allowedOrigins = ["*"] any origin is
+// allowed (bearer tokens, no cookies). Otherwise only listed origins are echoed.
+func CORSMiddleware(allowedOrigins []string) gin.HandlerFunc {
+	allowAll := len(allowedOrigins) == 0
+	allowed := make(map[string]bool, len(allowedOrigins))
+	for _, o := range allowedOrigins {
+		if o == "*" {
+			allowAll = true
+		}
+		allowed[o] = true
+	}
 	return func(c *gin.Context) {
-		c.Header("Access-Control-Allow-Origin", "*")
+		if allowAll {
+			c.Header("Access-Control-Allow-Origin", "*")
+		} else {
+			c.Header("Vary", "Origin")
+			if origin := c.GetHeader("Origin"); allowed[origin] {
+				c.Header("Access-Control-Allow-Origin", origin)
+			}
+		}
 		c.Header("Access-Control-Allow-Methods", "GET, POST, PUT, PATCH, DELETE, OPTIONS")
 		c.Header("Access-Control-Allow-Headers", "Content-Type, Authorization, x-api-key, x-app-id")
 

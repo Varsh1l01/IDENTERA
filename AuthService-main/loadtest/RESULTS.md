@@ -1,0 +1,61 @@
+# Load-test results
+
+**Date:** 10 December 2026 · **Script:** `loadtest/k6-auth.js` · **Raw data:** `results/summary-*.json`
+
+## Environment (important for reading the numbers)
+
+Everything ran on **one laptop**, so k6, Docker's VM, PostgreSQL, Redis and all four services competed for the same CPU:
+
+- Intel Core i5-1235U (15 W mobile CPU, 2 performance + 8 efficiency cores, 12 threads), 7.7 GB RAM
+- Docker Desktop on Windows (WSL 2), VM with 12 vCPUs / 3.7 GB
+- k6 ran as a container on the same Docker network as the gateway
+- Other unrelated container stacks were running on the same machine at the same time
+- Gateway in `GIN_MODE=release`, login rate limit raised for the test only
+
+These are **not** dedicated-hardware numbers; they show behaviour under heavy CPU contention.
+
+## Results
+
+### Token endpoints (JWKS, public config, verify, userinfo, refresh)
+
+| Run | Concurrent users | Requests (60 s) | Throughput | p50 | p95 | p99 | Failed |
+|---|---|---|---|---|---|---|---|
+| A (first run, debug mode) | 400 | 65,554 | ~1,090 req/s | – | 894 ms | 1,386 ms | **0.000%** |
+| B | 50 | 49,739 | ~830 req/s | – | 152 ms | 263 ms | **0.000%** |
+| C | 400 | 42,123 | ~700 req/s | – | 1,533 ms | 2,283 ms | **0.000%** |
+
+Per-endpoint latency, run B (50 users):
+
+| Endpoint | Median | p95 | Work per request |
+|---|---|---|---|
+| `GET /api/v1/apps/:id/jwks` | 14.6 ms | 56 ms | 2 Redis reads (served from the JWKS cache) |
+| `GET /api/v1/public/apps/:id` | 51.7 ms | 144 ms | gRPC + PostgreSQL |
+| `POST /api/v1/verify` | 62.7 ms | 165 ms | API-key check + key lookup + RS256 verify |
+| `GET /api/v1/userinfo` | 71.0 ms | 186 ms | key lookup + RS256 verify + user lookup |
+| `POST /oauth/refresh` | 86.7 ms | 219 ms | session lookup + AES decrypt + RS256 sign |
+
+### Email/password login (bcrypt cost 12)
+
+| Run | Offered rate | Completed | Avg latency | p95 | Failed |
+|---|---|---|---|---|---|
+| A | 30/s | 367 | 16.4 s | 23.3 s | 0.000% |
+| C | 10/s | 284 | 7.6 s | 11.8 s | 0.000% |
+
+Login saturates at **about 9 logins/s** on this laptop. That is expected: one bcrypt-12 check costs
+~0.29 s of CPU on one core, and the laptop throttles under sustained load.
+
+## Reading the results
+
+- **Zero failed requests in every run** (over 157,000 requests in total, 100% of checks passed): under overload
+  the system slows down but does not drop or corrupt requests.
+- The ceiling of **~700–1,100 req/s** comes from the shared laptop CPU: even the cached JWKS endpoint, which
+  never touches PostgreSQL, has a 15 ms median at 50 users.
+- At 400 users the closed-loop test simply queues requests (throughput ≈ users / latency), so p95 rises.
+- The targets in the script (p95 < 50 ms, thousands of req/s) need dedicated hardware: services, database and
+  load generator on separate machines.
+
+## How to get production-grade numbers
+
+1. Run the services on a dedicated host (or several replicas behind a load balancer) and k6 on a separate machine.
+2. Size the PostgreSQL pool (`pool_max_conns` in `DATABASE_URL`) for the replica count.
+3. Run `token_endpoints` and `email_login` separately, and report them separately.

@@ -336,58 +336,9 @@ func (h *AppHandler) ListSigningKeys(ctx context.Context, req *pb.ListSigningKey
 	return &pb.ListSigningKeysResponse{Keys: pbKeys}, nil
 }
 
+// GetActiveSigningKey is intentionally disabled. It used to return a decrypted
+// RSA private key over the internal gRPC channel. Nothing calls it (token-service
+// reads and decrypts keys itself), so exposing private key material is pure risk.
 func (h *AppHandler) GetActiveSigningKey(ctx context.Context, req *pb.GetActiveSigningKeyRequest) (*pb.GetActiveSigningKeyResponse, error) {
-	if req.AppId == "" {
-		return nil, status.Error(codes.InvalidArgument, "app_id is required")
-	}
-
-	md, ok := metadata.FromIncomingContext(ctx)
-	if !ok {
-		return nil, status.Error(codes.PermissionDenied, "developer-id metadata is required")
-	}
-	developerIDs := md.Get("developer-id")
-	if len(developerIDs) == 0 || developerIDs[0] == "" {
-		return nil, status.Error(codes.PermissionDenied, "developer-id metadata is required")
-	}
-
-	app, err := h.appService.GetApp(ctx, req.AppId)
-	if err != nil {
-		if errors.Is(err, service.ErrAppNotFound) {
-			return &pb.GetActiveSigningKeyResponse{Found: false}, nil
-		}
-		return nil, status.Error(codes.Internal, "failed to get app")
-	}
-	if app.DeveloperID != developerIDs[0] {
-		return nil, status.Error(codes.PermissionDenied, "not the owner of this app")
-	}
-
-	result, err := h.appService.GetActiveSigningKey(ctx, req.AppId)
-	if err != nil {
-		if errors.Is(err, service.ErrAppNotFound) {
-			return &pb.GetActiveSigningKeyResponse{Found: false}, nil
-		}
-		return nil, status.Error(codes.Internal, "failed to get active signing key")
-	}
-
-	resp := &pb.GetActiveSigningKeyResponse{
-		Key: &pb.SigningKey{
-			Id:        result.Key.ID,
-			AppId:     result.Key.AppID,
-			Kid:       result.Key.KID,
-			PublicKey: result.Key.PublicKey,
-			IsActive:  result.Key.IsActive,
-			CreatedAt: timestamppb.New(result.Key.CreatedAt),
-		},
-		PrivateKey: result.PrivateKey,
-		Found:      true,
-	}
-
-	if result.Key.ExpiresAt != nil {
-		resp.Key.ExpiresAt = timestamppb.New(*result.Key.ExpiresAt)
-	}
-	if result.Key.RotatedAt != nil {
-		resp.Key.RotatedAt = timestamppb.New(*result.Key.RotatedAt)
-	}
-
-	return resp, nil
+	return nil, status.Error(codes.Unimplemented, "GetActiveSigningKey is disabled: private keys are never returned over RPC")
 }

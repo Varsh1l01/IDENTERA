@@ -1,6 +1,7 @@
 package main
 
 import (
+	"time"
 	"log"
 
 	pbDev "github.com/Varsh1l01/IDENTERA/proto/developer"
@@ -52,17 +53,22 @@ func main() {
 
 	// App resolver for app_id to UUID resolution
 	appResolver := middleware.NewAppResolver(redisClient, devClient)
-	authRateLimiter := middleware.NewAuthRateLimiter(redisClient)
+	authRateLimiter := middleware.NewAuthRateLimiter(redisClient, middleware.RateLimits{
+		Register: cfg.RegisterLimit,
+		Forgot:   cfg.ForgotLimit,
+		Login:    cfg.LoginLimit,
+	})
 
 	// Route handlers
-	devRoutes := routes.NewDeveloperRoutes(devClient, userClient)
-	authRoutes := routes.NewAuthRoutes(devClient, userClient, tokenClient, appResolver, authRateLimiter, cfg.Issuer)
+	jwksCache := middleware.NewJWKSCache(redisClient, 60*time.Second)
+	devRoutes := routes.NewDeveloperRoutes(devClient, userClient, jwksCache)
+	authRoutes := routes.NewAuthRoutes(devClient, userClient, tokenClient, appResolver, authRateLimiter, jwksCache, cfg.Issuer)
 
 	r := gin.Default()
 	if err := r.SetTrustedProxies(nil); err != nil {
 		log.Fatalf("Failed to configure trusted proxies: %v", err)
 	}
-	r.Use(middleware.CORSMiddleware())
+	r.Use(middleware.CORSMiddleware(cfg.CORSAllowedOrigins))
 
 	// Developer routes (existing)
 	dev := r.Group("/api/v1/developers")

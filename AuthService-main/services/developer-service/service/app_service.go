@@ -1,6 +1,7 @@
 package service
 
 import (
+	"fmt"
 	"context"
 	"errors"
 
@@ -47,7 +48,11 @@ func (s *AppService) CreateApp(ctx context.Context, developerID, name, logoURL s
 
 	signingKey, err := s.signingKeyRepo.Create(ctx, app.ID)
 	if err != nil {
-		return nil, err
+		// Never leave an app without a signing key: roll back the app row.
+		if delErr := s.appRepo.Delete(ctx, app.ID); delErr != nil {
+			return nil, fmt.Errorf("create signing key: %w (cleanup of app %s failed: %v)", err, app.ID, delErr)
+		}
+		return nil, fmt.Errorf("create signing key: %w", err)
 	}
 
 	return &CreateAppResponse{
@@ -191,39 +196,6 @@ func (s *AppService) ListSigningKeys(ctx context.Context, appID, developerID str
 	}
 
 	return s.signingKeyRepo.ListByAppID(ctx, app.ID, includeExpired)
-}
-
-type ActiveSigningKeyResponse struct {
-	Key        *repository.SigningKey
-	PrivateKey string // Decrypted private key
-}
-
-func (s *AppService) GetActiveSigningKey(ctx context.Context, appID string) (*ActiveSigningKeyResponse, error) {
-	app, err := s.appRepo.FindByID(ctx, appID)
-	if err != nil {
-		if errors.Is(err, pgx.ErrNoRows) {
-			return nil, ErrAppNotFound
-		}
-		return nil, err
-	}
-
-	key, err := s.signingKeyRepo.GetActiveByAppID(ctx, app.ID)
-	if err != nil {
-		if errors.Is(err, pgx.ErrNoRows) {
-			return nil, ErrAppNotFound
-		}
-		return nil, err
-	}
-
-	decryptedKey, err := auth.Decrypt(key.PrivateKeyEncrypted, s.encryptionKey)
-	if err != nil {
-		return nil, err
-	}
-
-	return &ActiveSigningKeyResponse{
-		Key:        key,
-		PrivateKey: decryptedKey,
-	}, nil
 }
 
 // OAuth Provider methods

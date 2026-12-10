@@ -32,6 +32,7 @@ service DeveloperService {
   rpc RotateSigningKeys(RotateSigningKeysRequest)
       returns (RotateSigningKeysResponse);
   rpc ListSigningKeys(ListSigningKeysRequest) returns (ListSigningKeysResponse);
+  // Deprecated: disabled, always returns UNIMPLEMENTED (never exposes private keys).
   rpc GetActiveSigningKey(GetActiveSigningKeyRequest)
       returns (GetActiveSigningKeyResponse);
 

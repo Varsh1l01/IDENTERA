@@ -1,6 +1,8 @@
 package routes
 
 import (
+	"encoding/json"
+	"log"
 	"crypto/rsa"
 	"encoding/base64"
 	"encoding/pem"
@@ -26,10 +28,11 @@ type AuthRoutes struct {
 	tokenClient pbToken.TokenServiceClient
 	appResolver *middleware.AppResolver
 	rateLimiter *middleware.AuthRateLimiter
+	jwksCache   *middleware.JWKSCache
 	issuer      string
 }
 
-func NewAuthRoutes(devClient pbDev.DeveloperServiceClient, userClient pbUser.UserServiceClient, tokenClient pbToken.TokenServiceClient, appResolver *middleware.AppResolver, rateLimiter *middleware.AuthRateLimiter, issuer string) *AuthRoutes {
+func NewAuthRoutes(devClient pbDev.DeveloperServiceClient, userClient pbUser.UserServiceClient, tokenClient pbToken.TokenServiceClient, appResolver *middleware.AppResolver, rateLimiter *middleware.AuthRateLimiter, jwksCache *middleware.JWKSCache, issuer string) *AuthRoutes {
 	if issuer == "" {
 		issuer = "https://auth.yourplatform.com"
 	}
@@ -39,6 +42,7 @@ func NewAuthRoutes(devClient pbDev.DeveloperServiceClient, userClient pbUser.Use
 		tokenClient: tokenClient,
 		appResolver: appResolver,
 		rateLimiter: rateLimiter,
+		jwksCache:   jwksCache,
 		issuer:      issuer,
 	}
 }
@@ -328,7 +332,7 @@ func (ar *AuthRoutes) RefreshTokens(c *gin.Context) {
 		Audience:           publicApp.AppId,
 	})
 	if err != nil {
-		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+		writeGRPCError(c, err)
 		return
 	}
 
@@ -380,7 +384,7 @@ func (ar *AuthRoutes) RevokeToken(c *gin.Context) {
 		AppId:     resolvedAppID,
 	})
 	if err != nil {
-		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+		writeGRPCError(c, err)
 		return
 	}
 
@@ -396,13 +400,17 @@ func (ar *AuthRoutes) JWKS(c *gin.Context) {
 		return
 	}
 
-	// TODO: Add caching for public keys
-	// app_id -> keys
+	// Serve from the short-lived Redis cache when possible (invalidated on key rotation).
+	if cached, ok := ar.jwksCache.Get(c.Request.Context(), resolvedAppID); ok {
+		c.Data(http.StatusOK, "application/json; charset=utf-8", cached)
+		return
+	}
+
 	resp, err := ar.tokenClient.GetPublicKeys(c.Request.Context(), &pbToken.GetPublicKeysRequest{
 		AppId: resolvedAppID,
 	})
 	if err != nil {
-		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+		writeGRPCError(c, err)
 		return
 	}
 
@@ -428,7 +436,13 @@ func (ar *AuthRoutes) JWKS(c *gin.Context) {
 		return
 	}
 
-	c.JSON(http.StatusOK, gin.H{"keys": keys})
+	doc, err := json.Marshal(gin.H{"keys": keys})
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "failed to encode jwks"})
+		return
+	}
+	ar.jwksCache.Set(c.Request.Context(), resolvedAppID, doc)
+	c.Data(http.StatusOK, "application/json; charset=utf-8", doc)
 }
 
 // POST /auth/register
@@ -451,8 +465,7 @@ func (ar *AuthRoutes) Register(c *gin.Context) {
 	}
 	if ar.rateLimiter != nil {
 		ok, rlErr := ar.rateLimiter.AllowRegister(c.Request.Context(), req.AppID, c.ClientIP())
-		if rlErr == nil && !ok {
-			c.JSON(http.StatusTooManyRequests, gin.H{"error": "rate_limited"})
+		if !rateLimitPassed(c, ok, rlErr) {
 			return
 		}
 	}
@@ -488,7 +501,7 @@ func (ar *AuthRoutes) Register(c *gin.Context) {
 			c.JSON(http.StatusConflict, gin.H{"error": st.Message()})
 			return
 		}
-		c.JSON(http.StatusConflict, gin.H{"error": err.Error()})
+		writeGRPCError(c, err)
 		return
 	}
 
@@ -561,6 +574,13 @@ func (ar *AuthRoutes) LoginWithEmail(c *gin.Context) {
 		return
 	}
 
+	if ar.rateLimiter != nil {
+		ok, rlErr := ar.rateLimiter.AllowLogin(c.Request.Context(), req.AppID, c.ClientIP())
+		if !rateLimitPassed(c, ok, rlErr) {
+			return
+		}
+	}
+
 	publicApp, err := ar.getPublicApp(c, req.AppID)
 	if err != nil {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "invalid app_id"})
@@ -588,7 +608,7 @@ func (ar *AuthRoutes) LoginWithEmail(c *gin.Context) {
 		RequireEmailVerification: publicApp.RequireEmailVerification,
 	})
 	if err != nil {
-		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+		writeGRPCError(c, err)
 		return
 	}
 	if !loginResp.Success {
@@ -653,8 +673,7 @@ func (ar *AuthRoutes) ForgotPassword(c *gin.Context) {
 	}
 	if ar.rateLimiter != nil {
 		ok, rlErr := ar.rateLimiter.AllowForgotPassword(c.Request.Context(), req.AppID, c.ClientIP())
-		if rlErr == nil && !ok {
-			c.JSON(http.StatusTooManyRequests, gin.H{"error": "rate_limited"})
+		if !rateLimitPassed(c, ok, rlErr) {
 			return
 		}
 	}
@@ -722,7 +741,7 @@ func (ar *AuthRoutes) ResetPassword(c *gin.Context) {
 		NewPassword: req.NewPassword,
 	})
 	if err != nil {
-		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+		writeGRPCError(c, err)
 		return
 	}
 	if !resp.Success {
@@ -755,7 +774,7 @@ func (ar *AuthRoutes) VerifyEmail(c *gin.Context) {
 		Token: req.Token,
 	})
 	if err != nil {
-		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+		writeGRPCError(c, err)
 		return
 	}
 	if !resp.Success {
@@ -1004,9 +1023,25 @@ func (ar *AuthRoutes) UserInfo(c *gin.Context) {
 		UserId: userID,
 	})
 	if err != nil {
-		c.JSON(http.StatusInternalServerError, gin.H{"error": "failed to fetch user profile: " + err.Error()})
+		writeGRPCError(c, err)
 		return
 	}
 
 	c.JSON(http.StatusOK, gin.H{"user": formatUser(userResp.User)})
+}
+
+// rateLimitPassed writes the response and returns false when a request must be
+// rejected. It fails closed: if the limiter (Redis) is unavailable the request is
+// refused with 503 instead of being allowed without throttling.
+func rateLimitPassed(c *gin.Context, ok bool, rlErr error) bool {
+	if rlErr != nil {
+		log.Printf("rate limiter unavailable: %v", rlErr)
+		c.JSON(http.StatusServiceUnavailable, gin.H{"error": "rate_limiter_unavailable"})
+		return false
+	}
+	if !ok {
+		c.JSON(http.StatusTooManyRequests, gin.H{"error": "rate_limited"})
+		return false
+	}
+	return true
 }

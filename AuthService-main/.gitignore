@@ -6,3 +6,4 @@ out/
 dist/
 .env.local
 *.tsbuildinfo
+!loadtest/*.md

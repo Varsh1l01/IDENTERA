@@ -1,4 +1,4 @@
-.PHONY: proto docker-up docker-down tidy install-proto-tools migrate-up migrate-down migrate-create
+.PHONY: proto docker-up docker-down tidy test loadtest install-proto-tools migrate-up migrate-down migrate-create
 
 # Install protoc tools
 install-proto-tools:
@@ -65,3 +65,11 @@ migrate-create:
 install-migrate:
 	go install -tags 'postgres' github.com/golang-migrate/migrate/v4/cmd/migrate@latest
 
+
+# Run all Go unit tests
+test:
+	go test ./...
+
+# Run the k6 load test against a running stack (see loadtest/README.md)
+loadtest:
+	k6 run loadtest/k6-auth.js
