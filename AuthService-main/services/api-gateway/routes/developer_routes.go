@@ -42,7 +42,7 @@ func (dr *DeveloperRoutes) Register(c *gin.Context) {
 		Name:     req.Name,
 	})
 	if err != nil {
-		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+		writeGRPCError(c, err)
 		return
 	}
 
@@ -84,7 +84,7 @@ func (dr *DeveloperRoutes) Logout(c *gin.Context) {
 		DeveloperId: developerID,
 	})
 	if err != nil {
-		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+		writeGRPCError(c, err)
 		return
 	}
 
@@ -98,7 +98,7 @@ func (dr *DeveloperRoutes) GetProfile(c *gin.Context) {
 		DeveloperId: developerID,
 	})
 	if err != nil {
-		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+		writeGRPCError(c, err)
 		return
 	}
 
@@ -132,7 +132,7 @@ func (dr *DeveloperRoutes) UpdateProfile(c *gin.Context) {
 
 	resp, err := dr.client.UpdateProfile(c.Request.Context(), grpcReq)
 	if err != nil {
-		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+		writeGRPCError(c, err)
 		return
 	}
 
@@ -163,7 +163,7 @@ func (dr *DeveloperRoutes) CreateApp(c *gin.Context) {
 		RequireEmailVerification: req.RequireEmailVerification,
 	})
 	if err != nil {
-		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+		writeGRPCError(c, err)
 		return
 	}
 
@@ -193,7 +193,7 @@ func (dr *DeveloperRoutes) ListApps(c *gin.Context) {
 		DeveloperId: developerID,
 	})
 	if err != nil {
-		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+		writeGRPCError(c, err)
 		return
 	}
 
@@ -214,7 +214,7 @@ func (dr *DeveloperRoutes) GetApp(c *gin.Context) {
 		AppId: appID,
 	})
 	if err != nil {
-		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+		writeGRPCError(c, err)
 		return
 	}
 
@@ -277,7 +277,7 @@ func (dr *DeveloperRoutes) UpdateApp(c *gin.Context) {
 			c.JSON(http.StatusBadRequest, gin.H{"error": "at_least_one_auth_method_required"})
 			return
 		}
-		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+		writeGRPCError(c, err)
 		return
 	}
 
@@ -293,7 +293,7 @@ func (dr *DeveloperRoutes) DeleteApp(c *gin.Context) {
 		DeveloperId: developerID,
 	})
 	if err != nil {
-		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+		writeGRPCError(c, err)
 		return
 	}
 
@@ -311,7 +311,7 @@ func (dr *DeveloperRoutes) RotateApiKey(c *gin.Context) {
 		DeveloperId: developerID,
 	})
 	if err != nil {
-		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+		writeGRPCError(c, err)
 		return
 	}
 
@@ -342,7 +342,7 @@ func (dr *DeveloperRoutes) RotateSigningKeys(c *gin.Context) {
 		GracePeriodHours: req.GracePeriodHours,
 	})
 	if err != nil {
-		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+		writeGRPCError(c, err)
 		return
 	}
 
@@ -366,7 +366,7 @@ func (dr *DeveloperRoutes) ListSigningKeys(c *gin.Context) {
 		IncludeExpired: includeExpired,
 	})
 	if err != nil {
-		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+		writeGRPCError(c, err)
 		return
 	}
 
@@ -410,7 +410,7 @@ func (dr *DeveloperRoutes) AddOAuthProvider(c *gin.Context) {
 			c.JSON(http.StatusBadRequest, gin.H{"error": "oauth_credentials_required"})
 			return
 		}
-		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+		writeGRPCError(c, err)
 		return
 	}
 
@@ -428,7 +428,7 @@ func (dr *DeveloperRoutes) ListOAuthProviders(c *gin.Context) {
 		DeveloperId: developerID,
 	})
 	if err != nil {
-		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+		writeGRPCError(c, err)
 		return
 	}
 
@@ -473,7 +473,7 @@ func (dr *DeveloperRoutes) UpdateOAuthProvider(c *gin.Context) {
 			c.JSON(http.StatusBadRequest, gin.H{"error": "oauth_credentials_required"})
 			return
 		}
-		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+		writeGRPCError(c, err)
 		return
 	}
 
@@ -494,7 +494,7 @@ func (dr *DeveloperRoutes) DeleteOAuthProvider(c *gin.Context) {
 			c.JSON(http.StatusBadRequest, gin.H{"error": "at_least_one_auth_method_required"})
 			return
 		}
-		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+		writeGRPCError(c, err)
 		return
 	}
 
@@ -615,7 +615,7 @@ func (dr *DeveloperRoutes) ListUsers(c *gin.Context) {
 	ctx := metadata.AppendToOutgoingContext(c.Request.Context(), "developer-id", developerID)
 	appResp, err := dr.client.GetApp(ctx, &pb.GetAppRequest{AppId: appID})
 	if err != nil {
-		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+		writeGRPCError(c, err)
 		return
 	}
 	if !appResp.Found || appResp.App.DeveloperId != developerID {
@@ -643,7 +643,7 @@ func (dr *DeveloperRoutes) ListUsers(c *gin.Context) {
 		EmailSearch:    emailSearch,
 	})
 	if err != nil {
-		c.JSON(http.StatusInternalServerError, gin.H{"error": err.Error()})
+		writeGRPCError(c, err)
 		return
 	}
 

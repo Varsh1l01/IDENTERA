@@ -6,6 +6,7 @@ import { useState } from 'react';
 import toast from 'react-hot-toast';
 import { api } from '@/lib/api';
 import { Button, Input } from '@/components/ui';
+import { MAX_PASSWORD_BYTES, PASSWORD_TOO_LONG_MESSAGE, passwordByteLength } from '@/lib/password';
 
 export function ResetPasswordForm({ appId, token, redirectUri }: { appId: string; token: string; redirectUri: string }) {
   const [password, setPassword] = useState('');
@@ -23,8 +24,8 @@ export function ResetPasswordForm({ appId, token, redirectUri }: { appId: string
       toast.error('Password must be at least 8 characters');
       return;
     }
-    if (password.length > 72) {
-      toast.error('Password must be at most 72 characters');
+    if (passwordByteLength(password) > MAX_PASSWORD_BYTES) {
+      toast.error(PASSWORD_TOO_LONG_MESSAGE);
       return;
     }
     setLoading(true);
@@ -40,7 +41,7 @@ export function ResetPasswordForm({ appId, token, redirectUri }: { appId: string
       if (axios.isAxiosError(error)) {
         const code = error.response?.data?.error;
         if (code === 'password_too_short') toast.error('Password must be at least 8 characters');
-        else if (code === 'password_too_long') toast.error('Password must be at most 72 characters');
+        else if (code === 'password_too_long') toast.error(PASSWORD_TOO_LONG_MESSAGE);
         else if (code === 'password_mismatch') toast.error('Passwords do not match');
         else toast.error(code || 'Unable to reset password');
       }

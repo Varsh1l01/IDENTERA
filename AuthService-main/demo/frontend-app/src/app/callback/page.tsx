@@ -20,7 +20,7 @@ function CallbackInner() {
 export default function CallbackPage() {
   const appId = process.env.NEXT_PUBLIC_AUTH_PUBLISHABLE_KEY || '';
   const authUrl = process.env.NEXT_PUBLIC_AUTH_URL || 'http://localhost:3001';
-  const redirectUri = process.env.NEXT_PUBLIC_AUTH_REDIRECT_URI || 'http://localhost:3000/callback';
+  const redirectUri = process.env.NEXT_PUBLIC_AUTH_REDIRECT_URI || 'http://localhost:3002/callback';
   const apiUrl = process.env.NEXT_PUBLIC_API_URL || 'http://localhost:8080';
 
   if (!appId) {

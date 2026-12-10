@@ -173,7 +173,7 @@ app.get('/protected', requireAuth({
 
 ## Demo
 
-`demo/` holds a full example app: a Next.js frontend (port 3000) and an Express backend (port 4000).
+`demo/` holds a full example app: a Next.js frontend (port 3002) and an Express backend (port 4000).
 
 ```bash
 cd demo/backend-app  && cp .env.example .env && npm install && npm run dev

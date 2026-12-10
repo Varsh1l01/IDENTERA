@@ -2,13 +2,17 @@
 
 import { useMemo } from 'react';
 import { useSearchParams } from 'next/navigation';
-import type { QueryMode } from '@/lib/types';
+import { QUERY_MODES, type QueryMode } from '@/lib/types';
+
+function parseMode(value: string | null): QueryMode {
+  return (QUERY_MODES as readonly string[]).includes(value ?? '') ? (value as QueryMode) : 'login';
+}
 
 export function useQueryParams() {
   const searchParams = useSearchParams();
 
   return useMemo(() => {
-    const mode = (searchParams.get('mode') || 'login') as QueryMode;
+    const mode = parseMode(searchParams.get('mode'));
     return {
       appId: searchParams.get('app_id') || '',
       redirectUri: searchParams.get('redirect_uri') || '',

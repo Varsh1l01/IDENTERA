@@ -113,20 +113,17 @@ func (s *PasswordResetService) ResetPassword(ctx context.Context, appID, rawToke
 		return err
 	}
 
-	rows, err := s.identityRepo.UpdatePasswordHash(ctx, record.UserID, hash)
+	// Consume the token and update the password in one transaction (token first),
+	// so a token can never be used twice, even by concurrent requests.
+	userID, err := s.resetRepo.ResetPasswordWithToken(ctx, tokenHash, appID, hash)
 	if err != nil {
-		return err
-	}
-	if rows != 1 {
-		return ErrNoPasswordIdentity
-	}
-
-	userID, err := s.resetRepo.ConsumeValidToken(ctx, tokenHash, appID)
-	if err != nil {
+		if errors.Is(err, repository.ErrNoEmailIdentity) {
+			return ErrNoPasswordIdentity
+		}
 		return err
 	}
 	if userID == "" {
-		return ErrResetTokenInvalid
+		return ErrResetTokenUsed
 	}
 
 	redisKey := fmt.Sprintf("reset:%s", tokenHash)

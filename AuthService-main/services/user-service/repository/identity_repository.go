@@ -40,12 +40,16 @@ func (r *IdentityRepository) Create(ctx context.Context, userID, provider string
 	return identity, nil
 }
 
-func (r *IdentityRepository) FindByProviderID(ctx context.Context, provider, providerUserID string) (*Identity, error) {
+// FindByProviderID looks up a social identity within one app. Users are scoped
+// per app, so the same Google/GitHub account may have one identity per app.
+func (r *IdentityRepository) FindByProviderID(ctx context.Context, appID, provider, providerUserID string) (*Identity, error) {
 	identity := &Identity{}
 	err := r.db.QueryRow(ctx, `
-		SELECT id, user_id, provider, provider_user_id, created_at
-		FROM user_identities WHERE provider = $1 AND provider_user_id = $2
-	`, provider, providerUserID).Scan(
+		SELECT ui.id, ui.user_id, ui.provider, ui.provider_user_id, ui.created_at
+		FROM user_identities ui
+		JOIN users u ON u.id = ui.user_id
+		WHERE ui.provider = $1 AND ui.provider_user_id = $2 AND u.app_id = $3
+	`, provider, providerUserID, appID).Scan(
 		&identity.ID, &identity.UserID, &identity.Provider,
 		&identity.ProviderUserID, &identity.CreatedAt,
 	)

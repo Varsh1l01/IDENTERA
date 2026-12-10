@@ -6,6 +6,7 @@ import { useState } from 'react';
 import toast from 'react-hot-toast';
 import { api } from '@/lib/api';
 import { Button, Input } from '@/components/ui';
+import { MAX_PASSWORD_BYTES, PASSWORD_TOO_LONG_MESSAGE, passwordByteLength } from '@/lib/password';
 
 export function RegisterForm({ appId, redirectUri }: { appId: string; redirectUri: string }) {
   const [form, setForm] = useState({ name: '', email: '', password: '', confirmPassword: '' });
@@ -23,8 +24,8 @@ export function RegisterForm({ appId, redirectUri }: { appId: string; redirectUr
       toast.error('Password must be at least 8 characters');
       return;
     }
-    if (form.password.length > 72) {
-      toast.error('Password must be at most 72 characters');
+    if (passwordByteLength(form.password) > MAX_PASSWORD_BYTES) {
+      toast.error(PASSWORD_TOO_LONG_MESSAGE);
       return;
     }
 
@@ -63,7 +64,7 @@ export function RegisterForm({ appId, redirectUri }: { appId: string; redirectUr
       if (axios.isAxiosError(error)) {
         const code = error.response?.data?.error;
         if (code === 'password_too_short') toast.error('Password must be at least 8 characters');
-        else if (code === 'password_too_long') toast.error('Password must be at most 72 characters');
+        else if (code === 'password_too_long') toast.error(PASSWORD_TOO_LONG_MESSAGE);
         else if (code === 'password_mismatch') toast.error('Passwords must match');
         else if (code === 'rate_limited') toast.error('Too many attempts. Try again later.');
         else toast.error(code || 'Unable to create account');

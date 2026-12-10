@@ -75,6 +75,10 @@ type githubEmail struct {
 	Verified bool   `json:"verified"`
 }
 
+// providerHTTPClient is used for all calls to Google/GitHub. A bounded timeout
+// prevents a slow or unresponsive provider from hanging login requests.
+var providerHTTPClient = &http.Client{Timeout: 15 * time.Second}
+
 type OAuthService struct {
 	redisClient     *redis.Client
 	db              *pgxpool.Pool
@@ -257,7 +261,7 @@ func (s *OAuthService) handleGoogleCallback(ctx context.Context, code, codeVerif
 	req, _ := http.NewRequestWithContext(ctx, "GET", "https://www.googleapis.com/oauth2/v2/userinfo", nil)
 	req.Header.Set("Authorization", "Bearer "+accessToken)
 
-	resp, err := http.DefaultClient.Do(req)
+	resp, err := providerHTTPClient.Do(req)
 	if err != nil {
 		return "", "", "", "", false, fmt.Errorf("failed to fetch Google user info: %w", err)
 	}
@@ -287,7 +291,7 @@ func (s *OAuthService) handleGithubCallback(ctx context.Context, code, codeVerif
 	req.Header.Set("Authorization", "Bearer "+accessToken)
 	req.Header.Set("Accept", "application/vnd.github+json")
 
-	resp, err := http.DefaultClient.Do(req)
+	resp, err := providerHTTPClient.Do(req)
 	if err != nil {
 		return "", "", "", "", false, fmt.Errorf("failed to fetch GitHub user info: %w", err)
 	}
@@ -312,7 +316,7 @@ func (s *OAuthService) fetchGithubEmail(ctx context.Context, accessToken string)
 	req.Header.Set("Authorization", "Bearer "+accessToken)
 	req.Header.Set("Accept", "application/vnd.github+json")
 
-	resp, err := http.DefaultClient.Do(req)
+	resp, err := providerHTTPClient.Do(req)
 	if err != nil {
 		return "", false, err
 	}
@@ -336,7 +340,7 @@ func (s *OAuthService) fetchGithubEmail(ctx context.Context, accessToken string)
 
 // exchangeCodeForToken exchanges an authorization code using form POST
 func exchangeCodeForToken(tokenURL, code, codeVerifier, clientID, clientSecret, redirectURI string) (map[string]interface{}, error) {
-	resp, err := http.PostForm(tokenURL, map[string][]string{
+	resp, err := providerHTTPClient.PostForm(tokenURL, map[string][]string{
 		"grant_type":    {"authorization_code"},
 		"code":          {code},
 		"code_verifier": {codeVerifier},
@@ -379,7 +383,7 @@ func exchangeCodeForTokenJSON(tokenURL, code, codeVerifier, clientID, clientSecr
 	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	req.Header.Set("Accept", "application/json")
 
-	resp, err := http.DefaultClient.Do(req)
+	resp, err := providerHTTPClient.Do(req)
 	if err != nil {
 		return nil, fmt.Errorf("token exchange failed: %w", err)
 	}

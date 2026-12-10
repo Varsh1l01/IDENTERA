@@ -114,7 +114,7 @@ func (s *UserService) GetUserByEmail(ctx context.Context, appID, email string) (
 }
 
 func (s *UserService) GetUserByProviderID(ctx context.Context, appID, provider, providerUserID string) (*repository.User, error) {
-	identity, err := s.identityRepo.FindByProviderID(ctx, provider, providerUserID)
+	identity, err := s.identityRepo.FindByProviderID(ctx, appID, provider, providerUserID)
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			return nil, ErrUserNotFound
@@ -124,6 +124,9 @@ func (s *UserService) GetUserByProviderID(ctx context.Context, appID, provider, 
 
 	user, err := s.userRepo.FindByID(ctx, identity.UserID, appID)
 	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil, ErrUserNotFound
+		}
 		return nil, err
 	}
 	return user, nil
