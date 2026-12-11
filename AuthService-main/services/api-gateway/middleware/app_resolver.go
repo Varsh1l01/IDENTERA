@@ -13,12 +13,14 @@ import (
 type AppResolver struct {
 	redisClient *redis.Client
 	devClient   pbDev.DeveloperServiceClient
+	local       *TTLCache[string] // public app_id -> UUID; the mapping never changes
 }
 
 func NewAppResolver(redisClient *redis.Client, devClient pbDev.DeveloperServiceClient) *AppResolver {
 	return &AppResolver{
 		redisClient: redisClient,
 		devClient:   devClient,
+		local:       NewTTLCache[string](10*time.Minute, 10000),
 	}
 }
 
@@ -26,10 +28,14 @@ func (r *AppResolver) ResolveAppID(c *gin.Context, publicAppID string) (string, 
 	ctx, cancel := context.WithTimeout(c.Request.Context(), 5*time.Second)
 	defer cancel()
 
+	if id, ok := r.local.Get(publicAppID); ok {
+		return id, nil
+	}
 	cacheKey := fmt.Sprintf("app_uuid:%s", publicAppID)
 
 	cached, err := r.redisClient.Get(ctx, cacheKey).Result()
 	if err == nil && cached != "" {
+		r.local.Set(publicAppID, cached)
 		return cached, nil
 	}
 
@@ -40,6 +46,7 @@ func (r *AppResolver) ResolveAppID(c *gin.Context, publicAppID string) (string, 
 
 	if resp.Found && resp.App != nil && resp.App.Id != "" {
 		r.redisClient.Set(ctx, cacheKey, resp.App.Id, 24*time.Hour)
+		r.local.Set(publicAppID, resp.App.Id)
 		return resp.App.Id, nil
 	}
 

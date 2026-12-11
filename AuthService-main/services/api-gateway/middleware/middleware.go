@@ -1,6 +1,8 @@
 package middleware
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"net/http"
 	"strings"
 
@@ -60,7 +62,7 @@ func AuthMiddleware(jwtSecret string) gin.HandlerFunc {
 	}
 }
 
-func ApiKeyMiddleware(devClient pbDev.DeveloperServiceClient, appResolver *AppResolver) gin.HandlerFunc {
+func ApiKeyMiddleware(devClient pbDev.DeveloperServiceClient, appResolver *AppResolver, hot *HotCache) gin.HandlerFunc {
 	return func(c *gin.Context) {
 		apiKey := c.GetHeader("x-api-key")
 		if apiKey == "" {
@@ -83,6 +85,17 @@ func ApiKeyMiddleware(devClient pbDev.DeveloperServiceClient, appResolver *AppRe
 			return
 		}
 
+		// Successful checks are cached briefly, keyed by a hash of the key (never the key itself).
+		sum := sha256.Sum256([]byte(apiKey))
+		cacheKey := appID + "|" + hex.EncodeToString(sum[:])
+		if hot != nil {
+			if resolved, ok := hot.APIKeys.Get(cacheKey); ok {
+				c.Set("api_key_app_id", resolved)
+				c.Next()
+				return
+			}
+		}
+
 		resp, err := devClient.VerifyApiKey(c.Request.Context(), &pbDev.VerifyApiKeyRequest{
 			AppId:  appID,
 			ApiKey: apiKey,
@@ -100,6 +113,9 @@ func ApiKeyMiddleware(devClient pbDev.DeveloperServiceClient, appResolver *AppRe
 			return
 		}
 
+		if hot != nil {
+			hot.APIKeys.Set(cacheKey, resolvedAppID)
+		}
 		c.Set("api_key_app_id", resolvedAppID)
 		c.Next()
 	}

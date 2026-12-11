@@ -1,8 +1,8 @@
 package main
 
 import (
-	"time"
 	"log"
+	"time"
 
 	pbDev "github.com/Varsh1l01/IDENTERA/proto/developer"
 	pbToken "github.com/Varsh1l01/IDENTERA/proto/token"
@@ -61,8 +61,9 @@ func main() {
 
 	// Route handlers
 	jwksCache := middleware.NewJWKSCache(redisClient, 60*time.Second)
-	devRoutes := routes.NewDeveloperRoutes(devClient, userClient, jwksCache)
-	authRoutes := routes.NewAuthRoutes(devClient, userClient, tokenClient, appResolver, authRateLimiter, jwksCache, cfg.Issuer)
+	hotCache := middleware.NewHotCache()
+	devRoutes := routes.NewDeveloperRoutes(devClient, userClient, jwksCache, hotCache)
+	authRoutes := routes.NewAuthRoutes(devClient, userClient, tokenClient, appResolver, authRateLimiter, jwksCache, hotCache, cfg.Issuer)
 
 	r := gin.Default()
 	if err := r.SetTrustedProxies(nil); err != nil {
@@ -131,7 +132,7 @@ func main() {
 	{
 		api.GET("/public/apps/:app_id", authRoutes.PublicApp)
 		api.GET("/apps/:app_id/jwks", authRoutes.JWKS)
-		api.POST("/verify", middleware.ApiKeyMiddleware(devClient, appResolver), authRoutes.VerifyToken)
+		api.POST("/verify", middleware.ApiKeyMiddleware(devClient, appResolver, hotCache), authRoutes.VerifyToken)
 		api.GET("/userinfo", authRoutes.UserInfo)
 	}
 

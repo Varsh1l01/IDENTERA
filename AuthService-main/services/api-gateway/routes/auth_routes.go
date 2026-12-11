@@ -1,16 +1,19 @@
 package routes
 
 import (
-	"encoding/json"
-	"log"
+	"context"
 	"crypto/rsa"
 	"encoding/base64"
+	"encoding/json"
 	"encoding/pem"
+	"errors"
 	"fmt"
+	"log"
 	"math/big"
 	"net/http"
 	"net/url"
 	"strings"
+	"time"
 
 	pbDev "github.com/Varsh1l01/IDENTERA/proto/developer"
 	pbToken "github.com/Varsh1l01/IDENTERA/proto/token"
@@ -29,10 +32,14 @@ type AuthRoutes struct {
 	appResolver *middleware.AppResolver
 	rateLimiter *middleware.AuthRateLimiter
 	jwksCache   *middleware.JWKSCache
+	hot         *middleware.HotCache
 	issuer      string
 }
 
-func NewAuthRoutes(devClient pbDev.DeveloperServiceClient, userClient pbUser.UserServiceClient, tokenClient pbToken.TokenServiceClient, appResolver *middleware.AppResolver, rateLimiter *middleware.AuthRateLimiter, jwksCache *middleware.JWKSCache, issuer string) *AuthRoutes {
+func NewAuthRoutes(devClient pbDev.DeveloperServiceClient, userClient pbUser.UserServiceClient, tokenClient pbToken.TokenServiceClient, appResolver *middleware.AppResolver, rateLimiter *middleware.AuthRateLimiter, jwksCache *middleware.JWKSCache, hot *middleware.HotCache, issuer string) *AuthRoutes {
+	if hot == nil {
+		hot = middleware.NewHotCache()
+	}
 	if issuer == "" {
 		issuer = "https://auth.yourplatform.com"
 	}
@@ -43,6 +50,7 @@ func NewAuthRoutes(devClient pbDev.DeveloperServiceClient, userClient pbUser.Use
 		appResolver: appResolver,
 		rateLimiter: rateLimiter,
 		jwksCache:   jwksCache,
+		hot:         hot,
 		issuer:      issuer,
 	}
 }
@@ -85,7 +93,12 @@ func isAllowedRedirect(app *pbDev.App, redirectURI string) bool {
 	return false
 }
 
+// getPublicApp returns the app's public configuration. Results are cached briefly
+// in memory; the returned value is shared and must not be modified.
 func (ar *AuthRoutes) getPublicApp(c *gin.Context, publicAppID string) (*pbDev.App, error) {
+	if app, ok := ar.hot.PublicApps.Get(publicAppID); ok {
+		return app, nil
+	}
 	resp, err := ar.devClient.GetPublicApp(c.Request.Context(), &pbDev.GetPublicAppRequest{AppId: publicAppID})
 	if err != nil {
 		return nil, err
@@ -93,12 +106,51 @@ func (ar *AuthRoutes) getPublicApp(c *gin.Context, publicAppID string) (*pbDev.A
 	if !resp.Found || resp.App == nil {
 		return nil, fmt.Errorf("app not found")
 	}
+	ar.hot.PublicApps.Set(publicAppID, resp.App)
 	return resp.App, nil
+}
+
+var errPublicKeyNotFound = fmt.Errorf("public key not found")
+
+// publicKeyFor returns the app's RSA public key for kid from the in-memory key
+// cache. An unknown kid (for example right after a rotation) reloads the app's keys
+// from the token service, at most once per KeySetRefetchInterval.
+func (ar *AuthRoutes) publicKeyFor(ctx context.Context, appUUID, kid string) (*rsa.PublicKey, error) {
+	cached, ok := ar.hot.KeySets.Get(appUUID)
+	if ok {
+		if k := cached.Keys[kid]; k != nil {
+			return k, nil
+		}
+		if time.Since(cached.FetchedAt) < middleware.KeySetRefetchInterval {
+			return nil, errPublicKeyNotFound
+		}
+	}
+	resp, err := ar.tokenClient.GetPublicKeys(ctx, &pbToken.GetPublicKeysRequest{AppId: appUUID})
+	if err != nil {
+		return nil, err
+	}
+	set := &middleware.KeySet{Keys: make(map[string]*rsa.PublicKey, len(resp.Keys)), FetchedAt: time.Now()}
+	for _, k := range resp.Keys {
+		pub, perr := parseRSAPublicKeyPEM([]byte(k.PublicKey))
+		if perr != nil {
+			continue
+		}
+		set.Keys[k.Kid] = pub
+	}
+	ar.hot.KeySets.Set(appUUID, set)
+	if k := set.Keys[kid]; k != nil {
+		return k, nil
+	}
+	return nil, errPublicKeyNotFound
 }
 
 // GET /api/v1/public/apps/:app_id
 func (ar *AuthRoutes) PublicApp(c *gin.Context) {
 	appID := c.Param("app_id")
+	if doc, ok := ar.hot.PublicCfg.Get(appID); ok {
+		c.Data(http.StatusOK, "application/json; charset=utf-8", doc)
+		return
+	}
 	publicApp, err := ar.getPublicApp(c, appID)
 	if err != nil {
 		c.JSON(http.StatusNotFound, gin.H{"error": "app_not_found"})
@@ -125,7 +177,7 @@ func (ar *AuthRoutes) PublicApp(c *gin.Context) {
 		}
 	}
 
-	c.JSON(http.StatusOK, gin.H{
+	doc, mErr := json.Marshal(gin.H{
 		"name":   publicApp.Name,
 		"app_id": publicApp.AppId,
 		"auth_methods": gin.H{
@@ -135,6 +187,14 @@ func (ar *AuthRoutes) PublicApp(c *gin.Context) {
 		},
 		"require_email_verification": publicApp.RequireEmailVerification,
 	})
+	if mErr != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "failed to encode app"})
+		return
+	}
+	if err == nil { // do not cache a result built without the provider list
+		ar.hot.PublicCfg.Set(appID, doc)
+	}
+	c.Data(http.StatusOK, "application/json; charset=utf-8", doc)
 }
 
 func (ar *AuthRoutes) requireEmailAuth(c *gin.Context, publicApp *pbDev.App) bool {
@@ -400,8 +460,13 @@ func (ar *AuthRoutes) JWKS(c *gin.Context) {
 		return
 	}
 
-	// Serve from the short-lived Redis cache when possible (invalidated on key rotation).
+	// Serve from memory, then from the shared Redis cache (both invalidated on key rotation).
+	if doc, ok := ar.hot.JWKS.Get(resolvedAppID); ok {
+		c.Data(http.StatusOK, "application/json; charset=utf-8", doc)
+		return
+	}
 	if cached, ok := ar.jwksCache.Get(c.Request.Context(), resolvedAppID); ok {
+		ar.hot.JWKS.Set(resolvedAppID, cached)
 		c.Data(http.StatusOK, "application/json; charset=utf-8", cached)
 		return
 	}
@@ -442,6 +507,7 @@ func (ar *AuthRoutes) JWKS(c *gin.Context) {
 		return
 	}
 	ar.jwksCache.Set(c.Request.Context(), resolvedAppID, doc)
+	ar.hot.JWKS.Set(resolvedAppID, doc)
 	c.Data(http.StatusOK, "application/json; charset=utf-8", doc)
 }
 
@@ -822,26 +888,14 @@ func (ar *AuthRoutes) VerifyToken(c *gin.Context) {
 			return nil, fmt.Errorf("missing kid in token header")
 		}
 
-		// Fetch public keys from token service
-		resp, err := ar.tokenClient.GetPublicKeys(c.Request.Context(), &pbToken.GetPublicKeysRequest{
-			AppId: resolvedAppID,
-		})
+		pubKey, err := ar.publicKeyFor(c.Request.Context(), resolvedAppID, kid)
+		if errors.Is(err, errPublicKeyNotFound) {
+			return nil, fmt.Errorf("public key '%s' not found for app '%s'", kid, req.AppID)
+		}
 		if err != nil {
-			return nil, fmt.Errorf("failed to fetch public keys: %w", err)
+			return nil, fmt.Errorf("failed to fetch public keys")
 		}
-
-		// Find the matching key
-		for _, k := range resp.Keys {
-			if k.Kid == kid {
-				pubKey, err := parseRSAPublicKeyPEM([]byte(k.PublicKey))
-				if err != nil {
-					return nil, fmt.Errorf("failed to parse public key: %w", err)
-				}
-				return pubKey, nil
-			}
-		}
-
-		return nil, fmt.Errorf("public key '%s' not found for app '%s'", kid, req.AppID)
+		return pubKey, nil
 	}, jwt.WithIssuer(ar.issuer))
 
 	if err != nil || !token.Valid {
@@ -962,27 +1016,13 @@ func (ar *AuthRoutes) UserInfo(c *gin.Context) {
 		return
 	}
 
-	resp, err := ar.tokenClient.GetPublicKeys(c.Request.Context(), &pbToken.GetPublicKeysRequest{
-		AppId: resolvedAppID,
-	})
-	if err != nil {
-		c.JSON(http.StatusInternalServerError, gin.H{"error": "failed to fetch public keys"})
+	pubKey, err := ar.publicKeyFor(c.Request.Context(), resolvedAppID, kid)
+	if errors.Is(err, errPublicKeyNotFound) {
+		c.JSON(http.StatusUnauthorized, gin.H{"error": "public key not found"})
 		return
 	}
-
-	var pubKey interface{}
-	for _, k := range resp.Keys {
-		if k.Kid == kid {
-			pubKey, err = parseRSAPublicKeyPEM([]byte(k.PublicKey))
-			if err != nil {
-				c.JSON(http.StatusInternalServerError, gin.H{"error": "failed to parse public key"})
-				return
-			}
-			break
-		}
-	}
-	if pubKey == nil {
-		c.JSON(http.StatusUnauthorized, gin.H{"error": "public key not found"})
+	if err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "failed to fetch public keys"})
 		return
 	}
 

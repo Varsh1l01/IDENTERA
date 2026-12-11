@@ -1,6 +1,6 @@
 # Load-test results
 
-**Date:** 10 December 2026 · **Script:** `loadtest/k6-auth.js` · **Raw data:** `results/summary-*.json`
+**Dates:** 10–11 December 2026 · **Script:** `loadtest/k6-auth.js` · **Raw data:** `results/summary-*.json`
 
 ## Environment (important for reading the numbers)
 
@@ -14,7 +14,37 @@ Everything ran on **one laptop**, so k6, Docker's VM, PostgreSQL, Redis and all 
 
 These are **not** dedicated-hardware numbers; they show behaviour under heavy CPU contention.
 
-## Results
+## Current results (after in-memory caching, 11 Dec 2026)
+
+The gateway now keeps data that is read on every request but rarely changes in memory with short TTLs:
+parsed public keys per app (30 s), JWKS (10 s), public app config (15 s), successful API-key checks (30 s)
+and app-ID resolution. Caches are invalidated immediately on key rotation, API-key rotation, app updates and
+provider changes made through the gateway. User profiles (userinfo) and sessions (refresh) are still read
+from the database on every request.
+
+| Run | Concurrent users | Requests (60 s) | Throughput | p95 | p99 | Failed |
+|---|---|---|---|---|---|---|
+| D | 400 | 154,967 | **~2,580 req/s** | 996 ms | 1,497 ms | **0.000%** |
+| E | 100 | 145,074 | **~2,420 req/s** | 151 ms | 291 ms | **0.000%** |
+
+Per endpoint:
+
+| Endpoint | Run E median | Run E p95 | Run D p95 | Work per request |
+|---|---|---|---|---|
+| `GET /api/v1/apps/:id/jwks` | 14.2 ms | 64 ms | 137 ms | memory |
+| `GET /api/v1/public/apps/:id` | 14.0 ms | 65 ms | 132 ms | memory |
+| `POST /api/v1/verify` | 15.5 ms | 69 ms | 142 ms | memory key lookup + RS256 verify |
+| `GET /api/v1/userinfo` | 36.8 ms | 118 ms | 223 ms | RS256 verify + gRPC + PostgreSQL |
+| `POST /oauth/refresh` | 131 ms | 350 ms | 1,667 ms | 2 PostgreSQL reads + AES decrypt + **RS256 sign** |
+
+**Compared with before caching (run C): 3.7× the throughput at 400 users, with 0 failures.**
+
+**Where the CPU went during run E** (12-thread laptop, `docker stats`): k6 itself ~2.7 cores, gateway ~1.9,
+token-service ~2.1 (RSA signing), PostgreSQL ~0.9, user-service ~0.5, plus unrelated containers. Throughput was
+the same at 100 and 400 users, so the machine was saturated: the ceiling here is the hardware, not the code.
+Refresh is bounded by RSA-2048 signing (~3–4 ms of CPU per signature on this CPU).
+
+## Earlier results (before caching, 10 Dec 2026)
 
 ### Token endpoints (JWKS, public config, verify, userinfo, refresh)
 
@@ -46,13 +76,13 @@ Login saturates at **about 9 logins/s** on this laptop. That is expected: one bc
 
 ## Reading the results
 
-- **Zero failed requests in every run** (over 157,000 requests in total, 100% of checks passed): under overload
+- **Zero failed requests in every run** (over 457,000 requests in total, 100% of checks passed): under overload
   the system slows down but does not drop or corrupt requests.
-- The ceiling of **~700–1,100 req/s** comes from the shared laptop CPU: even the cached JWKS endpoint, which
-  never touches PostgreSQL, has a 15 ms median at 50 users.
+- In-memory caching raised the laptop ceiling from **~700 to ~2,500 req/s**; beyond that the shared CPU is
+  saturated (k6 alone uses ~2.7 cores).
 - At 400 users the closed-loop test simply queues requests (throughput ≈ users / latency), so p95 rises.
-- The targets in the script (p95 < 50 ms, thousands of req/s) need dedicated hardware: services, database and
-  load generator on separate machines.
+- The targets in the script (p95 < 50 ms at 400 users, i.e. well over 7,000 req/s by Little's law) need
+  dedicated hardware: services, database and load generator on separate machines. They were **not** reached here.
 
 ## How to get production-grade numbers
 

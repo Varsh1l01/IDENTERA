@@ -18,13 +18,15 @@ type DeveloperRoutes struct {
 	client     pb.DeveloperServiceClient
 	userClient pbUser.UserServiceClient
 	jwksCache  *middleware.JWKSCache
+	hot        *middleware.HotCache
 }
 
-func NewDeveloperRoutes(client pb.DeveloperServiceClient, userClient pbUser.UserServiceClient, jwksCache *middleware.JWKSCache) *DeveloperRoutes {
+func NewDeveloperRoutes(client pb.DeveloperServiceClient, userClient pbUser.UserServiceClient, jwksCache *middleware.JWKSCache, hot *middleware.HotCache) *DeveloperRoutes {
 	return &DeveloperRoutes{
 		client:     client,
 		userClient: userClient,
 		jwksCache:  jwksCache,
+		hot:        hot,
 	}
 }
 
@@ -230,6 +232,7 @@ func (dr *DeveloperRoutes) GetApp(c *gin.Context) {
 		return
 	}
 
+	dr.hot.InvalidateApps()
 	c.JSON(http.StatusOK, gin.H{"app": formatApp(resp.App)})
 }
 
@@ -284,6 +287,7 @@ func (dr *DeveloperRoutes) UpdateApp(c *gin.Context) {
 		return
 	}
 
+	dr.hot.InvalidateApps()
 	c.JSON(http.StatusOK, gin.H{"app": formatApp(resp.App)})
 }
 
@@ -300,6 +304,7 @@ func (dr *DeveloperRoutes) DeleteApp(c *gin.Context) {
 		return
 	}
 
+	dr.hot.InvalidateApps()
 	c.JSON(http.StatusOK, gin.H{"message": "app deleted"})
 }
 
@@ -318,6 +323,7 @@ func (dr *DeveloperRoutes) RotateApiKey(c *gin.Context) {
 		return
 	}
 
+	dr.hot.InvalidateApps()
 	c.JSON(http.StatusOK, gin.H{"new_api_key": resp.NewApiKey})
 }
 
@@ -352,6 +358,7 @@ func (dr *DeveloperRoutes) RotateSigningKeys(c *gin.Context) {
 	// Publish the new key immediately: drop the cached JWKS for this app.
 	if resp.NewKey != nil {
 		dr.jwksCache.Invalidate(c.Request.Context(), resp.NewKey.AppId)
+		dr.hot.InvalidateSigningKeys(resp.NewKey.AppId)
 	}
 
 	result := gin.H{"new_key": formatSigningKey(resp.NewKey)}
@@ -424,6 +431,7 @@ func (dr *DeveloperRoutes) AddOAuthProvider(c *gin.Context) {
 
 	provider := resp.Provider
 
+	dr.hot.InvalidateApps()
 	c.JSON(http.StatusCreated, gin.H{"provider": formatOAuthProvider(provider)})
 }
 
@@ -485,6 +493,7 @@ func (dr *DeveloperRoutes) UpdateOAuthProvider(c *gin.Context) {
 		return
 	}
 
+	dr.hot.InvalidateApps()
 	c.JSON(http.StatusOK, gin.H{"provider": formatOAuthProvider(resp.Provider)})
 }
 
@@ -506,6 +515,7 @@ func (dr *DeveloperRoutes) DeleteOAuthProvider(c *gin.Context) {
 		return
 	}
 
+	dr.hot.InvalidateApps()
 	c.JSON(http.StatusOK, gin.H{"message": "provider removed"})
 }
 
