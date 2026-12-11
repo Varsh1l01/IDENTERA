@@ -242,7 +242,8 @@ func (ar *AuthRoutes) Authorize(c *gin.Context) {
 		PublicAppId: publicApp.AppId,
 	})
 	if err != nil {
-		c.JSON(http.StatusInternalServerError, gin.H{"error": "failed to initiate OAuth"})
+		// e.g. NotFound when the provider is not configured or is disabled.
+		writeGRPCError(c, err)
 		return
 	}
 
