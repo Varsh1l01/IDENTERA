@@ -14,7 +14,27 @@ Everything ran on **one laptop**, so k6, Docker's VM, PostgreSQL, Redis and all 
 
 These are **not** dedicated-hardware numbers; they show behaviour under heavy CPU contention.
 
-## Current results (after in-memory caching, 11 Dec 2026)
+## Best laptop results (in-memory caching, other containers stopped, 11 Dec 2026)
+
+Same script and endpoint mix; only IDENTERA's containers and k6 were running.
+
+| Run | Concurrent users | Requests (60 s) | Throughput | p95 | p99 | Failed |
+|---|---|---|---|---|---|---|
+| F | 400 | 255,791 | **~4,260 req/s** | 672 ms | 870 ms | **0.000%** |
+| G | 100 | 238,121 | **~3,970 req/s** | 102 ms | 189 ms | **0.000%** |
+
+| Endpoint | Run G median | Run G p95 | Run F p95 |
+|---|---|---|---|
+| `GET /api/v1/apps/:id/jwks` | 7.5 ms | **36 ms** | 71 ms |
+| `GET /api/v1/public/apps/:id` | 7.4 ms | **36 ms** | 72 ms |
+| `POST /api/v1/verify` | 8.4 ms | **39 ms** | 76 ms |
+| `GET /api/v1/userinfo` | 21.4 ms | 66 ms | 112 ms |
+| `POST /oauth/refresh` | 96 ms | 221 ms | 956 ms |
+
+The overall p95 is dominated by refresh (RS256 signing, 10% of requests). The 7,300 req/s / p95 < 50 ms
+target was **not** reached on this laptop.
+
+## With other workloads running (11 Dec 2026)
 
 The gateway now keeps data that is read on every request but rarely changes in memory with short TTLs:
 parsed public keys per app (30 s), JWKS (10 s), public app config (15 s), successful API-key checks (30 s)
@@ -76,10 +96,10 @@ Login saturates at **about 9 logins/s** on this laptop. That is expected: one bc
 
 ## Reading the results
 
-- **Zero failed requests in every run** (over 457,000 requests in total, 100% of checks passed): under overload
+- **Zero failed requests in every run** (over 950,000 requests in total, 100% of checks passed): under overload
   the system slows down but does not drop or corrupt requests.
-- In-memory caching raised the laptop ceiling from **~700 to ~2,500 req/s**; beyond that the shared CPU is
-  saturated (k6 alone uses ~2.7 cores).
+- In-memory caching raised the laptop ceiling from **~700 to ~2,500 req/s** with other workloads running, and
+  to **~4,260 req/s** with only IDENTERA running; beyond that the CPU is saturated (k6 alone uses ~2.7 cores).
 - At 400 users the closed-loop test simply queues requests (throughput ≈ users / latency), so p95 rises.
 - The targets in the script (p95 < 50 ms at 400 users, i.e. well over 7,000 req/s by Little's law) need
   dedicated hardware: services, database and load generator on separate machines. They were **not** reached here.
