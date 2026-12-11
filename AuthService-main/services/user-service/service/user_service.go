@@ -65,10 +65,40 @@ func (s *UserService) CreateUser(ctx context.Context, appID, email string, name,
 		}
 	}
 
-	// Email already belongs to another account — do not silently link providers.
+	// The email already belongs to an account in this app.
 	existing, err := s.userRepo.FindByEmail(ctx, appID, email)
 	if err == nil && existing != nil {
-		return nil, ErrAccountExistsUseOriginalProvider
+		if !canLinkIdentity(existing.EmailVerified, emailVerified, providerUserID) {
+			return nil, ErrAccountExistsUseOriginalProvider
+		}
+		// Both the existing account and the new provider have verified this email, so
+		// the same person controls it: link the new provider to the existing user.
+		// One identity per provider per user: a different account of the same
+		// provider with this email is still refused.
+		if _, idErr := s.identityRepo.FindByUserAndProvider(ctx, existing.ID, provider); idErr == nil {
+			return nil, ErrAccountExistsUseOriginalProvider
+		} else if !errors.Is(idErr, pgx.ErrNoRows) {
+			return nil, idErr
+		}
+		if _, err := s.identityRepo.Create(ctx, existing.ID, provider, providerUserID, nil); err != nil {
+			return nil, err
+		}
+		var updateName, updateAvatarURL *string
+		if name != nil && *name != "" && existing.Name == "" {
+			updateName = name
+		}
+		if avatarURL != nil && *avatarURL != "" && existing.AvatarURL == "" {
+			updateAvatarURL = avatarURL
+		}
+		if updateName != nil || updateAvatarURL != nil {
+			if updated, uErr := s.userRepo.Update(ctx, existing.ID, existing.AppID, nil, updateName, updateAvatarURL, nil); uErr == nil {
+				existing = updated
+			}
+		}
+		s.userRepo.UpdateLastLogin(ctx, existing.ID)
+		existing.Provider = provider
+		existing.ProviderUserID = *providerUserID
+		return existing, nil
 	}
 	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 		return nil, err
@@ -266,4 +296,13 @@ func hashPassword(password string) (string, error) {
 		return "", err
 	}
 	return string(bytes), nil
+}
+
+// canLinkIdentity reports whether a social login may be attached to an existing
+// account with the same email. Only when the provider verified the email AND the
+// existing account had already verified it; otherwise someone who registered (or
+// signed up elsewhere) with another person's unverified email could take over or
+// be merged into their account.
+func canLinkIdentity(existingVerified, incomingVerified bool, providerUserID *string) bool {
+	return existingVerified && incomingVerified && providerUserID != nil && *providerUserID != ""
 }

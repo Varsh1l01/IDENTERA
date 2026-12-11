@@ -61,7 +61,7 @@ type googleUserInfo struct {
 
 // GitHub user info response
 type githubUserInfo struct {
-	ID        int    `json:"id"`
+	ID        int64  `json:"id"`
 	Login     string `json:"login"`
 	Name      string `json:"name"`
 	Email     string `json:"email"`
@@ -266,10 +266,16 @@ func (s *OAuthService) handleGoogleCallback(ctx context.Context, code, codeVerif
 		return "", "", "", "", false, fmt.Errorf("failed to fetch Google user info: %w", err)
 	}
 	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return "", "", "", "", false, fmt.Errorf("%w: Google user info returned %d", ErrOAuthFailed, resp.StatusCode)
+	}
 
 	var userInfo googleUserInfo
 	if err := json.NewDecoder(resp.Body).Decode(&userInfo); err != nil {
 		return "", "", "", "", false, fmt.Errorf("failed to decode Google user info: %w", err)
+	}
+	if userInfo.ID == "" || userInfo.Email == "" {
+		return "", "", "", "", false, fmt.Errorf("%w: Google user info missing id or email", ErrOAuthFailed)
 	}
 
 	return userInfo.Email, userInfo.Name, userInfo.Picture, userInfo.ID, userInfo.VerifiedEmail, nil
@@ -296,10 +302,20 @@ func (s *OAuthService) handleGithubCallback(ctx context.Context, code, codeVerif
 		return "", "", "", "", false, fmt.Errorf("failed to fetch GitHub user info: %w", err)
 	}
 	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return "", "", "", "", false, fmt.Errorf("%w: GitHub user info returned %d", ErrOAuthFailed, resp.StatusCode)
+	}
 
 	var userInfo githubUserInfo
 	if err := json.NewDecoder(resp.Body).Decode(&userInfo); err != nil {
 		return "", "", "", "", false, fmt.Errorf("failed to decode GitHub user info: %w", err)
+	}
+	if userInfo.ID == 0 {
+		return "", "", "", "", false, fmt.Errorf("%w: GitHub user info missing id", ErrOAuthFailed)
+	}
+	name := userInfo.Name
+	if name == "" {
+		name = userInfo.Login // many GitHub accounts have no display name
 	}
 
 	email, emailVerified, err := s.fetchGithubEmail(ctx, accessToken)
@@ -308,7 +324,7 @@ func (s *OAuthService) handleGithubCallback(ctx context.Context, code, codeVerif
 	}
 
 	providerUserID := fmt.Sprintf("%d", userInfo.ID)
-	return email, userInfo.Name, userInfo.AvatarURL, providerUserID, emailVerified, nil
+	return email, name, userInfo.AvatarURL, providerUserID, emailVerified, nil
 }
 
 func (s *OAuthService) fetchGithubEmail(ctx context.Context, accessToken string) (string, bool, error) {
@@ -321,6 +337,9 @@ func (s *OAuthService) fetchGithubEmail(ctx context.Context, accessToken string)
 		return "", false, err
 	}
 	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return "", false, fmt.Errorf("%w: GitHub emails returned %d (is the user:email scope granted?)", ErrOAuthFailed, resp.StatusCode)
+	}
 
 	var emails []githubEmail
 	if err := json.NewDecoder(resp.Body).Decode(&emails); err != nil {
@@ -330,6 +349,11 @@ func (s *OAuthService) fetchGithubEmail(ctx context.Context, accessToken string)
 	for _, e := range emails {
 		if e.Primary {
 			return e.Email, e.Verified, nil
+		}
+	}
+	for _, e := range emails {
+		if e.Verified {
+			return e.Email, true, nil
 		}
 	}
 	if len(emails) > 0 {
